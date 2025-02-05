@@ -37,7 +37,7 @@ template <typename EOS> class MargheritaTOV {
   
   static constexpr size_t max_iter = 40000;
   static constexpr double dr0 = 10. / 10000.;
-  const double loop_eps = 1e-6;
+  const double loop_eps = 1e-8;
   const double stop_at_fraction_press_c = 1e-13;
 
   public:
@@ -548,6 +548,117 @@ template <typename EOS> class MargheritaTOV {
       rho_eval = (rho_max + rho_min) / 2.;      
       solve(rho_eval, false);
       diff = (mass-M_fin);
+      
+      #ifdef margerita_check_all
+      std::cout << "M: " << mass
+                << "\nMb: " << baryon_mass
+                << "\nArealR: " << arealr
+                << "\nNc: " << rho_eval
+                << "\nDiff: " << diff 
+                << "\nIter: " << count << "\n\n";
+      #endif
+      if( diff > 0) 
+        rho_max = rho_eval;
+      else
+        rho_min = rho_eval;
+      count++;
+    }
+    if(count >= max_iter) {
+      std::cerr << "Maximum iterations (" << max_iter << ") reached .\n"
+        "The mass may be too high or the range of rho may not be sufficiently wide\n";
+      std::_Exit(EXIT_FAILURE);
+    }
+      
+    correct_phi();
+    correct_isotropic_r();
+    calculate_conformal_factor();
+    calculate_k2();
+    fillout_enthalpy();
+    radius = state.back()[RISO];
+    
+    return use_Mmax;
+  }
+
+
+  /**
+   * solve_for_MADM
+   *
+   * Root finder that takes an Madm value and desired precision and attempts
+   * to find a solution to the TOV equations for the given Madm and EOS by
+   * varying the central density
+   *
+   * @param M_fin desired final ADM mass
+   * @param rho_max0 initial maximum density to search for MADM
+   * @param rho_min0 initial minimum density to search for MADM
+   * @param eps precision desired for finding ADM mass
+   */
+  inline bool solve_for_Mb(double M_fin, const double rho_max0=1e-2, 
+    const double rho_min0=5e-4, const double eps = 1e-7) {
+    // if M_fin < Mmax let the calling code know in case
+    // the calling code intends to solve a rotating NS with M > Mtov
+    bool use_Mmax = false; 
+
+    // rho to evaluate
+    double rho_eval=0.;
+
+    // initial bracketing range
+    double rho_min = rho_min0;
+    double rho_max = rho_max0;
+
+    // deltarho to find bracket around M_fin
+    double delrho = (rho_max - rho_min) / 200.;
+
+    double maxM = 0.;
+    double maxMrho = 0.;
+  
+    // find bracketing range based on the central density to 
+    // to make sure a root exists - i.e. Madm can be found
+    auto rho_bracketing = [&]() {
+      maxM = 0;
+      maxMrho = 0;
+      rho_min = 0;
+      rho_max = 0;
+      for(rho_eval = rho_min0; rho_eval < rho_max0; rho_eval += delrho) {
+        solve(rho_eval, false);
+        if(baryon_mass > maxM) {
+          maxM = baryon_mass;
+          maxMrho = rho_eval;
+        }
+
+        if(baryon_mass < M_fin)
+          rho_min = rho_eval;
+        else if(baryon_mass > M_fin) {
+          rho_max = rho_eval;
+          break;
+        }
+      }
+      // std::cout << rho_min << ", " << rho_max << std::endl;
+    };
+    rho_bracketing();
+   
+    if(rho_eval >= rho_max0) {
+      std::cerr << "Maximum density (" << rho_eval << ") reached.\n"
+        << "Mass mass obtained: " << maxM << ", with density: "<< maxMrho << ".\n"
+        "The density bracketing range may not be sufficiently constrained for the given EOS\n";
+      if(maxM > 1.) {
+        use_Mmax = true;
+        solve(0.99*maxMrho, true);
+        return use_Mmax;
+        //M_fin = maxM * 0.95;
+        //rho_bracketing();
+      }
+      else
+        std::_Exit(EXIT_FAILURE);
+    }
+
+    // from the discovered bracketing range, we now find the ADM Mass using
+    // a basic bisection of the central density
+    size_t count = 0;
+    double diff = 1;
+    while( std::fabs(diff) > eps && count < max_iter) {
+      rho_eval = (rho_max + rho_min) / 2.;      
+      solve(rho_eval, false);
+      diff = (baryon_mass-M_fin);
       
       #ifdef margerita_check_all
       std::cout << "M: " << mass
